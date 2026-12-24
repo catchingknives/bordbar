@@ -9,6 +9,10 @@ enum Entry {
         if let i = args.firstIndex(of: "--fixtures"), i + 1 < args.count {
             Store.source = .fixtures(URL(fileURLWithPath: args[i + 1]))
         }
+        // `--portal <url>`: another server in place of https://iceportal.de.
+        if let i = args.firstIndex(of: "--portal"), i + 1 < args.count, let url = URL(string: args[i + 1]) {
+            Store.source = .live(url)
+        }
         // Test paths, no menu bar: `--once` prints the menu contents,
         // `--render <dir>` writes the menu panel as light and dark PNGs.
         if args.contains("--once") || args.contains("--render") {
@@ -56,7 +60,7 @@ enum Entry {
 @MainActor
 @Observable
 final class Store {
-    @ObservationIgnored static var source = PortalSource.live
+    @ObservationIgnored static var source = PortalSource.train
     @ObservationIgnored static let shared = Store()
 
     private(set) var content = MenuContent.offline
@@ -74,6 +78,8 @@ final class Store {
     @ObservationIgnored private var statusAt = Date()
     @ObservationIgnored private var tripAt = Date.distantPast
     @ObservationIgnored private var failures = 0
+    /// Polls in a row without any answer; starts at the limit, as nothing has answered yet.
+    @ObservationIgnored private var unanswered = 3
     @ObservationIgnored private var polling = false
 
     var online: Bool { status != nil }
@@ -83,9 +89,11 @@ final class Store {
             status = try await Self.source.status()
             statusAt = Date()
             failures = 0
+            unanswered = 0
         } catch {
             // Train WiFi drops single requests; keep the last reading through a few misses.
             failures += 1
+            unanswered = error is NoTrainData ? 0 : unanswered + 1
             if failures >= 3 || Store.source.isFixtures { status = nil; trip = nil }
         }
         if online, trip == nil || Date().timeIntervalSince(tripAt) > 30 {
@@ -100,7 +108,7 @@ final class Store {
         content = status.map {
             .make(status: $0, trip: trip, startStop: current ? startStop : nil,
                   exitStop: current ? exitStop : nil, now: Date(), updated: statusAt)
-        } ?? .offline
+        } ?? (unanswered < 3 ? .noTrainData : .offline)
         onChange?()
     }
 

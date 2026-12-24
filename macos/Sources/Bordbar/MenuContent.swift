@@ -12,7 +12,8 @@ struct MenuContent {
         let platform: String?
         let platformWas: String?  // set when the platform changed
         let eta: String?          // "in 25 min"
-        let distance: String      // "87 km"
+        let distance: String?     // "87 km", nil when the portal sends no distances
+        let cancelled: Bool
     }
 
     enum StopState { case passed, next, upcoming }
@@ -27,9 +28,13 @@ struct MenuContent {
         let fraction: Double      // position along the route, 0...1
         let isStart: Bool
         let isExit: Bool
+        let cancelled: Bool
     }
 
-    var speed: Int?               // nil when not on ICE WiFi
+    var speed: Int?               // nil when there is no train data
+    var emptySymbol = "wifi.slash"
+    var emptyTitle = "Not on ICE WiFi"
+    var emptyHint = "Connect to WIFIonICE and the speed appears in the menu bar."
     var train = ""
     var destination: String?
     var detail = ""
@@ -49,6 +54,11 @@ struct MenuContent {
     var title: String? { speed.map { "\($0) km/h" } }
 
     static let offline = MenuContent()
+    // An empty answer looks the same on a train and at home, so this claims neither.
+    static let noTrainData = MenuContent(
+        emptySymbol: "train.side.front.car",
+        emptyTitle: "No train data",
+        emptyHint: "The ICE portal answered, but without speed or trip. Bordbar keeps checking.")
 
     static func make(status: Status, trip: Trip?, startStop: String? = nil, exitStop: String? = nil,
                      now: Date, updated: Date) -> MenuContent {
@@ -59,60 +69,68 @@ struct MenuContent {
         c.destination = trip?.stopInfo.finalStationName
         c.detail = [
             status.series.map { "BR \($0)" },
-            status.wagonClass == "FIRST" ? "1st class" : "2nd class",
+            ["FIRST": "1st class", "SECOND": "2nd class"][status.wagonClass ?? ""],
         ].compactMap { $0 }.joined(separator: " · ")
         c.wifi = status.internet?.lowercased()
 
-        guard let trip, trip.totalDistance > 0 else { return c }
-        let pos = position(in: trip)
+        guard let trip else { return c }
+        let route = Route(trip, now: now)
+        let pos = route.position
         // The bar always draws the whole route; the numbers cover your part of it: from where
         // you got on (else the first stop) to where you get off (else the terminus). They stay
         // on your stop after the train passes it, at 100 %, instead of jumping to the terminus
         // while you step off.
-        let total = trip.totalDistance
-        let from = trip.stops.first { $0.station.evaNr == startStop }?.info.distanceFromStart ?? 0
-        let exitEntry = trip.stops.first { $0.station.evaNr == exitStop && $0.info.distanceFromStart > from }
-        let to = exitEntry?.info.distanceFromStart ?? total
+        let from = route.offset(startStop) ?? 0
+        let exitEntry = trip.stops.first { $0.station.evaNr == exitStop && route.offset(exitStop) ?? 0 > from }
+        let to = route.offset(exitEntry?.station.evaNr) ?? route.total
         let journey = max(1, to - from)
         let travelled = min(journey, max(0, pos - from))
-        c.progress = pos / total
-        c.startFraction = from / total
+        c.progress = route.fraction(pos)
+        c.startFraction = route.fraction(from)
         c.hasStart = startStop != nil && from > 0
         // Truncated, so 100 % means arrived, not 2 km out.
         c.journeyPercent = Int(travelled / journey * 100)
-        c.progressText = "\(km(travelled)) of \(km(journey))"
-        c.remainingText = "\(km(max(0, to - pos))) to go"
+        if route.total > 0 {
+            c.progressText = route.byTime
+                ? "\(hours(travelled)) of \(hours(journey)) h travel time" : "\(km(travelled)) of \(km(journey))"
+            c.remainingText = route.byTime
+                ? "\(hours(max(0, to - pos))) h to go" : "\(km(max(0, to - pos))) to go"
+        }
 
         func card(_ s: Stop) -> StopCard {
             let at = arrival(s)
-            let (platform, was) = platforms(s)
+            let cancelled = s.cancelled ?? false
+            let (platform, was) = cancelled ? (nil, nil) : platforms(s)
             return StopCard(
                 id: s.station.evaNr,
                 name: s.station.name,
                 time: at.map(hhmm),
-                delay: nonEmpty(s.timetable.arrivalDelay),
+                delay: cancelled ? nil : nonEmpty(s.timetable.arrivalDelay),
                 platform: platform,
                 platformWas: was,
-                eta: at.map { minutes(until: $0, now: now) },
-                distance: km(max(0, s.info.distanceFromStart - pos)))
+                eta: cancelled ? nil : at.map { minutes(until: $0, now: now) },
+                distance: route.byTime ? nil : km(max(0, (route.offset(s.station.evaNr) ?? 0) - pos)),
+                cancelled: cancelled)
         }
         c.next = trip.stops.first { $0.station.evaNr == trip.stopInfo.actualNext }.map(card)
         // The card goes once the train has moved on past your stop. Decided by position, not the
         // portal's `passed` flag, which can flip while the train still stands at the platform.
-        c.exit = exitEntry.flatMap { $0.info.distanceFromStart >= pos ? card($0) : nil }
+        c.exit = exitEntry.flatMap { to >= pos ? card($0) : nil }
 
         c.stops = trip.stops.map { s in
             let tt = s.timetable
+            let cancelled = s.cancelled ?? false
             return StopRow(
                 id: s.station.evaNr,
                 time: (tt.scheduledArrivalTime ?? tt.scheduledDepartureTime).map { hhmm(date($0)) } ?? "–",
-                delay: nonEmpty(tt.arrivalDelay) ?? nonEmpty(tt.departureDelay),
+                delay: cancelled ? nil : nonEmpty(tt.arrivalDelay) ?? nonEmpty(tt.departureDelay),
                 name: s.station.name,
-                platform: platforms(s).0,
+                platform: cancelled ? nil : platforms(s).0,
                 state: s.station.evaNr == trip.stopInfo.actualNext ? .next : (s.info.passed ?? false) ? .passed : .upcoming,
-                fraction: s.info.distanceFromStart / total,
+                fraction: route.fraction(route.offset(s.station.evaNr) ?? 0),
                 isStart: s.station.evaNr == startStop,
-                isExit: s.station.evaNr == exitStop)
+                isExit: s.station.evaNr == exitStop,
+                cancelled: cancelled)
         }
 
         let reasons = trip.stops.flatMap { $0.delayReasons ?? [] }.compactMap(\.text)
@@ -122,14 +140,47 @@ struct MenuContent {
         return c
     }
 
-    // The portal's own actualPosition lags badly (API.md); the last stop's offset plus the
-    // distance travelled since it does not.
-    static func position(in trip: Trip) -> Double {
-        let last = trip.stops.first { $0.station.evaNr == trip.stopInfo.actualLast }
-        let next = trip.stops.first { $0.station.evaNr == trip.stopInfo.actualNext }
-        var pos = (last?.info.distanceFromStart ?? 0) + (trip.distanceFromLastStop ?? 0)
-        if let next { pos = min(pos, next.info.distanceFromStart) }
-        return min(pos, trip.totalDistance)
+    /// Where the stops and the train are along the route: in metres, or in seconds of travel
+    /// time when the portal sends no distances.
+    struct Route {
+        let byTime: Bool
+        let total: Double
+        let position: Double
+        private let offsets: [String: Double]
+
+        func offset(_ evaNr: String?) -> Double? { evaNr.flatMap { offsets[$0] } }
+        func fraction(_ offset: Double) -> Double { total > 0 ? offset / total : 0 }
+
+        init(_ trip: Trip, now: Date) {
+            let ids = trip.stops.map(\.station.evaNr)
+            let distances = trip.stops.compactMap(\.info.distanceFromStart)
+            let last = trip.stopInfo.actualLast ?? "", next = trip.stopInfo.actualNext ?? ""
+            if let length = trip.totalDistance, length > 0, distances.count == ids.count {
+                byTime = false
+                total = length
+                offsets = Dictionary(zip(ids, distances), uniquingKeysWith: { first, _ in first })
+                // The portal's own actualPosition lags badly (API.md); the last stop's offset plus
+                // the distance travelled since it does not.
+                position = min((offsets[last] ?? 0) + (trip.distanceFromLastStop ?? 0), offsets[next] ?? length, length)
+            } else {
+                byTime = true
+                let start = trip.stops.lazy.filter { $0.cancelled != true }.compactMap(arrival).first ?? now
+                // A stop without a time, or with one before its predecessor's, sits on its
+                // predecessor. Cancelled stops do not move the ones after them.
+                var reached = 0.0
+                let times = trip.stops.map { stop in
+                    let time = max(reached, arrival(stop)?.timeIntervalSince(start) ?? 0)
+                    if stop.cancelled != true { reached = time }
+                    return time
+                }
+                let end = reached
+                total = end
+                offsets = Dictionary(zip(ids, times.map { min($0, end) }), uniquingKeysWith: { first, _ in first })
+                // The clock says how far along the train is, but never short of the last stop
+                // or beyond the next one.
+                position = min(max(now.timeIntervalSince(start), offsets[last] ?? 0), offsets[next] ?? end)
+            }
+        }
     }
 
     private static func arrival(_ s: Stop) -> Date? {
@@ -155,20 +206,26 @@ struct MenuContent {
     private static func hhmm(_ d: Date) -> String { hourMinute.string(from: d) }
     static func km(_ m: Double) -> String { m < 10_000 ? String(format: "%.1f km", m / 1000) : "\(Int((m / 1000).rounded())) km" }
 
+    /// Seconds as "1:05".
+    private static func hours(_ s: Double) -> String {
+        let mins = Int((s / 60).rounded())
+        return String(format: "%d:%02d", mins / 60, mins % 60)
+    }
+
     private static let hourMinute: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
 }
 
 extension MenuContent {
     func printed() {
         print("MENU BAR: \(title ?? "(symbol only)")")
-        guard speed != nil else { print("Not on ICE WiFi"); return }
+        guard speed != nil else { print("\(emptyTitle)\n\(emptyHint)"); return }
         print("\(train) → \(destination ?? "?")  |  \(detail)  |  WiFi \(wifi ?? "?")")
         if let n = next {
-            print("NEXT: \(n.name)  \(n.time ?? "–") \(n.delay ?? "")  Gl. \(n.platform ?? "–")\(n.platformWas.map { " (was \($0))" } ?? "")  \(n.eta ?? "")  \(n.distance)")
+            print("NEXT: \(n.name)  \(n.time ?? "–") \(n.cancelled ? "cancelled" : n.delay ?? "")  Gl. \(n.platform ?? "–")\(n.platformWas.map { " (was \($0))" } ?? "")  \(n.eta ?? "")  \(n.distance ?? "")")
         }
-        if let e = exit { print("EXIT: \(e.name)  \(e.time ?? "–") \(e.delay ?? "")  Gl. \(e.platform ?? "–")  \(e.eta ?? "")  \(e.distance)") }
+        if let e = exit { print("EXIT: \(e.name)  \(e.time ?? "–") \(e.cancelled ? "cancelled" : e.delay ?? "")  Gl. \(e.platform ?? "–")  \(e.eta ?? "")  \(e.distance ?? "")") }
         print("PROGRESS: bar \(Int((progress * 100).rounded()))%  journey \(journeyPercent)%  \(progressText ?? "")  \(remainingText ?? "")")
-        for s in stops { print("  [\(s.state)\(s.isStart ? ",START" : "")\(s.isExit ? ",EXIT" : "")] \(s.time) \(s.delay ?? "  ") \(s.name)  Gl. \(s.platform ?? "–")  @\(String(format: "%.2f", s.fraction))") }
+        for s in stops { print("  [\(s.state)\(s.isStart ? ",START" : "")\(s.isExit ? ",EXIT" : "")] \(s.time) \(s.delay ?? "  ") \(s.name)  \(s.cancelled ? "cancelled" : "Gl. \(s.platform ?? "–")")  @\(String(format: "%.2f", s.fraction))") }
         if let delayReasons { print("DELAY: \(delayReasons)") }
     }
 }

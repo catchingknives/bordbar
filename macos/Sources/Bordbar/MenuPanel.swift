@@ -11,7 +11,7 @@ struct MenuPanel: View {
     var body: some View {
         Group {
             if content.speed == nil {
-                OfflineView()
+                EmptyStateView(symbol: content.emptySymbol, title: content.emptyTitle, hint: content.emptyHint)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     TrainHeader(content: content)
@@ -22,7 +22,7 @@ struct MenuPanel: View {
                         StopCardView(card: exit, title: "Your stop", isExit: true)
                     }
                     if !content.stops.isEmpty {
-                        RouteBar(content: content)
+                        if content.progressText != nil { RouteBar(content: content) }
                         StopTimeline(stops: content.stops, hovered: hovered, onHover: onHover, onClick: onStopClick)
                         if let hint = markHint {
                             Text(hint)
@@ -134,9 +134,11 @@ private struct StopCardView: View {
                 if let time = next.time {
                     Text(time).font(.body.weight(.medium)).monospacedDigit()
                 }
-                DelayBadge(delay: next.delay)
+                if next.cancelled { Badge(text: "cancelled", color: .red) } else { DelayBadge(delay: next.delay) }
                 Spacer()
-                Text(next.distance).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                if let distance = next.distance {
+                    Text(distance).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
             }
         }
         .padding(10)
@@ -169,7 +171,7 @@ private struct RouteBar: View {
                             .frame(width: max(0, w * (progress - content.startFraction)), height: 4)
                             .offset(x: w * content.startFraction)
                     }
-                    ForEach(content.stops) { stop in
+                    ForEach(content.stops.filter { !$0.cancelled || $0.isStart || $0.isExit }) { stop in
                         // Kept inside the bar, so a ring on the first or last stop is not cut off.
                         let r: Double = stop.isStart || stop.isExit ? 7 : 4
                         StopDot(stop: stop, reached: stop.fraction <= progress)
@@ -222,17 +224,18 @@ private struct StopTimeline: View {
             ForEach(Array(stops.enumerated()), id: \.element.id) { i, stop in
                 StopRowView(
                     stop: stop, first: i == 0, last: i == stops.count - 1,
+                    reached: i > 0 && stops[i - 1].state == .passed,
                     hovered: hovered == stop.id, onHover: onHover, onClick: onClick)
             }
         }
         .padding(.horizontal, -4)
     }
 
-    static func marker(_ stop: MenuContent.StopRow, first: Bool, last: Bool) -> some View {
+    static func marker(_ stop: MenuContent.StopRow, first: Bool, last: Bool, reached: Bool) -> some View {
         ZStack {
             VStack(spacing: 0) {
-                Rectangle().fill(first ? .clear : lineColor(stop, upper: true)).frame(width: 2)
-                Rectangle().fill(last ? .clear : lineColor(stop, upper: false)).frame(width: 2)
+                Rectangle().fill(first ? .clear : lineColor(travelled: reached)).frame(width: 2)
+                Rectangle().fill(last ? .clear : lineColor(travelled: stop.state == .passed)).frame(width: 2)
             }
             switch stop.state {
             case .passed:
@@ -249,10 +252,9 @@ private struct StopTimeline: View {
         .frame(width: 12, height: 22)
     }
 
-    // The line into a stop is "travelled" for passed and next stops; out of it only for passed ones.
-    static func lineColor(_ stop: MenuContent.StopRow, upper: Bool) -> Color {
-        let travelled = upper ? stop.state != .upcoming : stop.state == .passed
-        return travelled ? Color.accent.opacity(0.55) : Color.secondary.opacity(0.25)
+    // The line between two stops is "travelled" once the first of them is passed.
+    static func lineColor(travelled: Bool) -> Color {
+        travelled ? Color.accent.opacity(0.55) : Color.secondary.opacity(0.25)
     }
 }
 
@@ -261,6 +263,7 @@ private struct StopRowView: View {
     let stop: MenuContent.StopRow
     let first: Bool
     let last: Bool
+    let reached: Bool             // the stop before this one is passed
     let hovered: Bool
     let onHover: (String?) -> Void
     let onClick: (String) -> Void
@@ -269,7 +272,7 @@ private struct StopRowView: View {
 
     private var nameColor: Color {
         if marked { return .accent }
-        return stop.state == .passed ? .secondary : .primary
+        return stop.state == .passed || stop.cancelled ? .secondary : .primary
     }
 
     private var hint: String {
@@ -279,7 +282,7 @@ private struct StopRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            StopTimeline.marker(stop, first: first, last: last)
+            StopTimeline.marker(stop, first: first, last: last, reached: reached)
             Text(stop.time)
                 .monospacedDigit()
                 .frame(width: 40, alignment: .leading)
@@ -289,7 +292,7 @@ private struct StopRowView: View {
                 DelayBadge(delay: stop.delay, compact: true)
             }
             .frame(width: 26)
-            Text(stop.name).lineLimit(1).foregroundStyle(nameColor)
+            Text(stop.name).strikethrough(stop.cancelled).lineLimit(1).foregroundStyle(nameColor)
             if stop.isStart {
                 Image(systemName: "figure.walk.arrival")
                     .foregroundStyle(Color.accent)
@@ -301,7 +304,9 @@ private struct StopRowView: View {
                     .accessibilityLabel("Where you get off")
             }
             Spacer(minLength: 4)
-            if let platform = stop.platform {
+            if stop.cancelled {
+                Text("cancelled").font(.caption.weight(.medium)).foregroundStyle(.red)
+            } else if let platform = stop.platform {
                 Text("Gl. \(platform)").foregroundStyle(.secondary).monospacedDigit()
             }
         }
@@ -366,14 +371,18 @@ private struct DelayNote: View {
     }
 }
 
-private struct OfflineView: View {
+private struct EmptyStateView: View {
+    let symbol: String
+    let title: String
+    let hint: String
+
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: "wifi.slash")
+            Image(systemName: symbol)
                 .font(.title)
                 .foregroundStyle(.secondary)
-            Text("Not on ICE WiFi").font(.headline)
-            Text("Connect to WIFIonICE and the speed appears in the menu bar.")
+            Text(title).font(.headline)
+            Text(hint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
