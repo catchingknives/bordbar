@@ -51,6 +51,8 @@ struct MenuContent {
     var delayReasons: String?
     var updated: Date?
 
+    /// Train data is coming in; without it the menu bar icon carries an x.
+    var connected: Bool { speed != nil }
     var title: String? { speed.map { "\($0) km/h" } }
 
     static let offline = MenuContent()
@@ -217,7 +219,7 @@ struct MenuContent {
 
 extension MenuContent {
     func printed() {
-        print("MENU BAR: \(title ?? "(symbol only)")")
+        print("MENU BAR: \(title ?? "(symbol with x)")")
         guard speed != nil else { print("\(emptyTitle)\n\(emptyHint)"); return }
         print("\(train) → \(destination ?? "?")  |  \(detail)  |  WiFi \(wifi ?? "?")")
         if let n = next {

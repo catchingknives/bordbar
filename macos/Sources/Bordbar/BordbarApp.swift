@@ -14,7 +14,7 @@ enum Entry {
             Store.source = .live(url)
         }
         // Test paths, no menu bar: `--once` prints the menu contents,
-        // `--render <dir>` writes the menu panel as light and dark PNGs.
+        // `--render <dir>` writes the menu panel as light and dark PNGs, and the icon.
         if args.contains("--once") || args.contains("--render") {
             Task { @MainActor in
                 await Store.shared.refresh()
@@ -54,7 +54,60 @@ enum Entry {
             try? png.write(to: url)
             print(url.path)
         }
+        // The menu bar icon for this state, enlarged so it can be judged by eye.
+        let icon = menuBarIcon(connected: content.connected)
+        let scale = 8.0
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int((icon.size.width * scale).rounded()),
+            pixelsHigh: Int((icon.size.height * scale).rounded()), bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = icon.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        icon.draw(in: NSRect(origin: .zero, size: icon.size))
+        NSGraphicsContext.restoreGraphicsState()
+        let url = dir.appendingPathComponent("bordbar-icon.png")
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        print(url.path)
     }
+}
+
+/// The train symbol, with a small x in its lower right corner while no train data comes in.
+/// Same size either way, so the menu bar does not shift. A template, so the system tints it
+/// for light, dark and selected menu bars.
+@MainActor
+func menuBarIcon(connected: Bool) -> NSImage {
+    let label = connected ? "Bordbar" : "Bordbar, no connection"
+    guard let train = NSImage(systemSymbolName: "train.side.front.car", accessibilityDescription: label) else { return NSImage() }
+    train.isTemplate = true
+    if connected { return train }
+    let icon = NSImage(size: train.size, flipped: false) { rect in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        // Own layer, so the gap cut around the x does not cut through the menu bar behind it.
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        train.draw(in: rect)
+        let arm = 2.4, gap = 1.6, line = 1.6
+        let c = CGPoint(x: rect.maxX - arm - line / 2, y: rect.minY + arm + line / 2)
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: c.x - arm, y: c.y - arm))
+        x.addLine(to: CGPoint(x: c.x + arm, y: c.y + arm))
+        x.move(to: CGPoint(x: c.x - arm, y: c.y + arm))
+        x.addLine(to: CGPoint(x: c.x + arm, y: c.y - arm))
+        ctx.setBlendMode(.clear)
+        let hole = arm + line / 2 + gap
+        ctx.fillEllipse(in: CGRect(x: c.x - hole, y: c.y - hole, width: hole * 2, height: hole * 2))
+        ctx.setBlendMode(.normal)
+        ctx.setStrokeColor(.black)
+        ctx.setLineWidth(line)
+        ctx.setLineCap(.round)
+        ctx.addPath(x)
+        ctx.strokePath()
+        ctx.endTransparencyLayer()
+        return true
+    }
+    icon.isTemplate = true
+    icon.accessibilityDescription = label
+    return icon
 }
 
 @MainActor
@@ -171,12 +224,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let store = Store.shared
+    private var iconConnected: Bool?   // nil until the first icon is set
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Template symbol, so the system tints it for light, dark and selected menu bars.
-        let symbol = NSImage(systemSymbolName: "train.side.front.car", accessibilityDescription: "Bordbar")
-        symbol?.isTemplate = true
-        item.button?.image = symbol
         item.button?.imagePosition = .imageLeading
         // Fixed-width digits, so the item does not jiggle as the speed changes.
         item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
@@ -188,7 +238,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
 
         store.onChange = { [weak self] in
-            self?.item.button?.title = self?.store.content.title.map { " \($0)" } ?? ""
+            guard let self, let button = self.item.button else { return }
+            let content = self.store.content
+            button.title = content.title.map { " \($0)" } ?? ""
+            if self.iconConnected != content.connected {
+                self.iconConnected = content.connected
+                button.image = menuBarIcon(connected: content.connected)
+            }
         }
         store.onChange?()
         store.startPolling()

@@ -35,7 +35,7 @@ open dist/Bordbar.app
 
 ## Use
 
-- **Menu bar:** the train's speed while the portal sends it, a train symbol otherwise.
+- **Menu bar:** the train's speed while the portal sends it, a train symbol with a small x while no train data comes in.
 - **Click it:** train and destination, next stop with platform and delay, the whole route as a bar, and every stop.
 - **Your stops:** click a stop behind you to mark where you got on, one ahead for where you get off; click a marked stop again to clear it. The figures under the route bar then cover only your part of the route. Marks are saved per train (date and train number) and do not carry over to the next one.
 - **Newer trains** send no distances, so the route bar and its figures go by travel time instead of km. This format is built from other projects' captures and not yet tried on a train.
@@ -48,7 +48,7 @@ Portal field notes: `API.md`.
 - `./build-app.sh` builds for this Mac; `./build-app.sh --universal` builds for Apple silicon and Intel, as the releases are.
 - Test paths, run from `macos/` with the built binary `dist/Bordbar.app/Contents/MacOS/Bordbar`:
   - `--once` prints the menu contents instead of starting the menu bar app
-  - `--render <dir>` writes the panel as light and dark PNGs
+  - `--render <dir>` writes the panel as light and dark PNGs, and the menu bar icon
   - `--fixtures ../fixtures` uses saved responses instead of the train; `../fixtures/newer` has the newer trip format (invented data)
   - `--portal <url>` asks another server instead of `https://iceportal.de`, for example a local test server
   - `--once --click <evaNr>` runs the same mark toggle as a click in the menu
