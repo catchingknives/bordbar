@@ -86,22 +86,22 @@ func menuBarIcon(connected: Bool) -> NSImage {
         // Own layer, so the gap cut around the x does not cut through the menu bar behind it.
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         train.draw(in: rect)
-        let arm = 2.4, gap = 1.6, line = 1.6
-        let c = CGPoint(x: rect.maxX - arm - line / 2, y: rect.minY + arm + line / 2)
+        let arm = 2.2, gap = 1.1, line = 1.5
+        let c = CGPoint(x: rect.maxX - arm - line / 2, y: rect.minY + arm + line / 2 + 1)
         let x = CGMutablePath()
         x.move(to: CGPoint(x: c.x - arm, y: c.y - arm))
         x.addLine(to: CGPoint(x: c.x + arm, y: c.y + arm))
         x.move(to: CGPoint(x: c.x - arm, y: c.y + arm))
         x.addLine(to: CGPoint(x: c.x + arm, y: c.y - arm))
-        ctx.setBlendMode(.clear)
-        let hole = arm + line / 2 + gap
-        ctx.fillEllipse(in: CGRect(x: c.x - hole, y: c.y - hole, width: hole * 2, height: hole * 2))
-        ctx.setBlendMode(.normal)
         ctx.setStrokeColor(.black)
-        ctx.setLineWidth(line)
         ctx.setLineCap(.round)
-        ctx.addPath(x)
-        ctx.strokePath()
+        // First the gap, x-shaped so the nose of the train stays recognisable, then the x.
+        for (mode, width) in [(CGBlendMode.clear, line + 2 * gap), (.normal, line)] {
+            ctx.setBlendMode(mode)
+            ctx.setLineWidth(width)
+            ctx.addPath(x)
+            ctx.strokePath()
+        }
         ctx.endTransparencyLayer()
         return true
     }
