@@ -20,7 +20,7 @@ Needs macOS 14 or later. The app runs on Apple silicon and Intel.
 3. Open it. macOS blocks the first launch because the app is not notarised by Apple. Go to **System Settings → Privacy & Security**, scroll down to the message about Bordbar and click **Open Anyway**. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Bordbar.app`
 4. Optional: add it under **System Settings → General → Login Items** so it starts with your Mac.
 
-If you run a firewall such as Little Snitch, allow Bordbar to reach `iceportal.de`. Until you do, it shows "Not on ICE WiFi".
+If you run a firewall such as Little Snitch, allow Bordbar to reach `iceportal.de` and `172.18.1.110`, the train's own server. macOS may also ask whether Bordbar may find devices on the local network: that is the same server, so allow it. Without these it shows "Not on ICE WiFi" or "No train data".
 
 ### Build it yourself
 
@@ -38,7 +38,7 @@ open dist/Bordbar.app
 - **Menu bar:** the train's speed while the portal sends it, a train symbol with a small x while no train data comes in.
 - **Click it:** train and destination, next stop with platform and delay, the whole route as a bar, and every stop.
 - **Your stops:** click a stop behind you to mark where you got on, one ahead for where you get off; click a marked stop again to clear it. The figures under the route bar then cover only your part of the route. Marks are saved per train (date and train number) and do not carry over to the next one.
-- **Newer trains** send no distances, so the route bar and its figures go by travel time instead of km. This format is built from other projects' captures and not yet tried on a train.
+- **Newer trains** send no distances, so the route bar and its figures go by travel time instead of km.
 - **"No train data"** means the portal answered without speed or trip; some trains send none. **"Not on ICE WiFi"** means it did not answer at all.
 
 ## Development
@@ -50,7 +50,8 @@ Portal field notes: `API.md`.
   - `--once` prints the menu contents instead of starting the menu bar app
   - `--render <dir>` writes the panel as light and dark PNGs, and the menu bar icon
   - `--fixtures ../fixtures` uses saved responses instead of the train; `../fixtures/newer` has the newer trip format (invented data)
-  - `--portal <url>` asks another server instead of `https://iceportal.de`, for example a local test server
+  - `--portal <url>` asks another server instead of `https://iceportal.de`, for example a local test server; give it twice to try two in order
+  - `--once --twice` polls a second time before printing
   - `--once --click <evaNr>` runs the same mark toggle as a click in the menu
 
 ### Notes

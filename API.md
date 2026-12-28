@@ -4,7 +4,7 @@ Undocumented. DB publishes nothing; everything here is from probing the portal o
 
 - `felix-zenk/iceportal-apis` (Python, archived 2024-07-11, now a thin wrapper)
 - `felix-zenk/onboardapis` (its successor, active, last push 2026-04-14): `onboardapis/train/de/db/apis.py` and `interfaces.py`
-- [numynox/nexus PR 97](https://github.com/numynox/nexus/pull/97) and [klegul/train-scripts-argos PR 2](https://github.com/klegul/train-scripts-argos/pull/2): the newer trip format. Bordbar's support for it is built from these two; we have not seen it on a train ourselves
+- [numynox/nexus PR 97](https://github.com/numynox/nexus/pull/97) and [klegul/train-scripts-argos PR 2](https://github.com/klegul/train-scripts-argos/pull/2): the newer trip format. Bordbar's support for it is built from these two, and matched a BR 412 trainset in December 2026
 
 Train data comes only over WIFIonICE. No auth, no CORS headers.
 
@@ -16,7 +16,9 @@ Train data comes only over WIFIonICE. No auth, no CORS headers.
 | Newer | JSON, fewer fields | JSON, flat, no distances | 404 |
 | "ICEPortal light" | 200, empty | 200, empty | 200, empty |
 
-The light portal gives every `/api1` path an empty 200. It sits on DB's public address, and the onboard DNS can hand out that same address, so an empty answer does not tell whether you are on a train. Bordbar then says "No train data"; it says "Not on ICE WiFi" only when nothing answers.
+The light portal gives every `/api1` path an empty 200. It sits on DB's public address, and on some trains the onboard DNS hands out that same address although the train has its own server with data. That server is at `172.18.1.110`; it answers only when the `Host` header says `iceportal.de`, and shows a valid certificate for that name. So when `iceportal.de` has no train data, Bordbar asks `172.18.1.110` directly and believes it only with that certificate.
+
+If neither has data, an empty answer still does not tell whether you are on a train. Bordbar then says "No train data"; it says "Not on ICE WiFi" only when nothing answers.
 
 Bordbar asks `trip` first and falls back to `tripInfo/trip` on a 404, an empty or an unreadable answer.
 

@@ -9,15 +9,15 @@ enum Entry {
         if let i = args.firstIndex(of: "--fixtures"), i + 1 < args.count {
             Store.source = .fixtures(URL(fileURLWithPath: args[i + 1]))
         }
-        // `--portal <url>`: another server in place of https://iceportal.de.
-        if let i = args.firstIndex(of: "--portal"), i + 1 < args.count, let url = URL(string: args[i + 1]) {
-            Store.source = .live(url)
-        }
-        // Test paths, no menu bar: `--once` prints the menu contents,
+        // `--portal <url>`: another server in place of the train's; given twice, tried in that order.
+        let portals = args.indices.dropLast().filter { args[$0] == "--portal" }.compactMap { URL(string: args[$0 + 1]) }
+        if !portals.isEmpty { Store.source = .live(portals) }
+        // Test paths, no menu bar: `--once` prints the menu contents (`--twice` polls a second time first),
         // `--render <dir>` writes the menu panel as light and dark PNGs, and the icon.
         if args.contains("--once") || args.contains("--render") {
             Task { @MainActor in
                 await Store.shared.refresh()
+                if args.contains("--twice") { await Store.shared.refresh() }
                 // `--click <evaNr>`: the same toggle a click in the menu runs.
                 if let i = args.firstIndex(of: "--click"), i + 1 < args.count {
                     Store.shared.toggleMark(args[i + 1])

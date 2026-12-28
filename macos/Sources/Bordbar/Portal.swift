@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import Security
 
 // The ICE onboard portal API. Undocumented; field notes in ../../API.md.
 
@@ -163,7 +165,8 @@ struct NoTrainData: Error {}
 
 /// Where portal JSON comes from: the train, or saved responses for working off the train.
 enum PortalSource {
-    case live(URL)
+    /// Servers in the order they are tried until one has train data.
+    case live([URL])
     case fixtures(URL)
 
     var isFixtures: Bool {
@@ -173,7 +176,12 @@ enum PortalSource {
         }
     }
 
-    static let train = PortalSource.live(URL(string: "https://iceportal.de")!)
+    /// The onboard server's own address comes second: on some trains the onboard DNS sends
+    /// iceportal.de to DB's public site, which has no train data, while this one still does.
+    static let train = PortalSource.live([URL(string: "https://iceportal.de")!, URL(string: "https://172.18.1.110")!])
+
+    /// The server that last had train data. It is asked first, and the trip comes from it.
+    @MainActor private static var answering: URL?
 
     // Off ICE WiFi the host does not resolve or hangs; on it, a single request can take 4 s+.
     private static let session: URLSession = {
@@ -181,15 +189,35 @@ enum PortalSource {
         config.timeoutIntervalForRequest = 6
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.waitsForConnectivity = false
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: ProvesPortal(), delegateQueue: nil)
     }()
 
+    @MainActor
     func status() async throws -> Status {
-        try await load(Status.self, live: "status", fixture: "status.json")
+        guard case .live(let servers) = self else {
+            return try await load(Status.self, live: "status", fixture: "status.json")
+        }
+        var failure: Error?
+        let last = Self.answering
+        for server in servers.filter({ $0 == last }) + servers.filter({ $0 != last }) {
+            do {
+                let status = try await PortalSource.live([server]).load(Status.self, live: "status", fixture: "")
+                Self.answering = server
+                return status
+            } catch {
+                // One server answering, even without data, is enough to say the portal answered.
+                if !(failure is NoTrainData) { failure = error }
+            }
+        }
+        throw failure ?? NoTrainData()
     }
 
     /// Newer trains answer at `trip`; older ones have a 404 there and answer at `tripInfo/trip`.
+    @MainActor
     func trip() async throws -> Trip {
+        if case .live(let servers) = self, servers.count > 1, let server = Self.answering {
+            return try await PortalSource.live([server]).trip()
+        }
         if let newer = try? await load(NewerTrip.self, live: "trip", fixture: "trip.json"), !newer.stops.isEmpty {
             return Trip(newer)
         }
@@ -199,8 +227,12 @@ enum PortalSource {
     private func load<T: Decodable>(_ type: T.Type, live path: String, fixture: String) async throws -> T {
         let data: Data
         switch self {
-        case .live(let portal):
-            let (body, response) = try await Self.session.data(from: portal.appendingPathComponent("api1/rs/\(path)"))
+        case .live(let servers):
+            guard let portal = servers.first else { throw NoTrainData() }
+            var request = URLRequest(url: portal.appendingPathComponent("api1/rs/\(path)"))
+            // Asked by address, the server refuses unless the request names the site.
+            if portal.isBareAddress { request.setValue("iceportal.de", forHTTPHeaderField: "Host") }
+            let (body, response) = try await Self.session.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw NoTrainData() }
             data = body
         case .fixtures(let dir):
@@ -208,5 +240,28 @@ enum PortalSource {
         }
         guard let value = try? JSONDecoder().decode(T.self, from: data) else { throw NoTrainData() }
         return value
+    }
+}
+
+private extension String {
+    var isBareAddress: Bool { IPv4Address(self) != nil || IPv6Address(self) != nil }
+}
+
+private extension URL {
+    var isBareAddress: Bool { host()?.isBareAddress ?? false }
+}
+
+/// A server asked by bare address has to show iceportal.de's certificate, so a stranger's
+/// machine at the same address on another network is never taken for the train.
+private final class ProvesPortal: NSObject, URLSessionDelegate {
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge)
+        async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+              space.host.isBareAddress
+        else { return (.performDefaultHandling, nil) }
+        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, "iceportal.de" as CFString))
+        return SecTrustEvaluateWithError(trust, nil)
+            ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
     }
 }
